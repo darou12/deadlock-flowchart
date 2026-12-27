@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     private string? _draggingHeroId;
     private Border? _heroGhost;
     private bool _heroDragMoved;
+    private bool _ignoreNextNodeContextMenu;
 
     public MainWindow()
     {
@@ -67,6 +68,8 @@ public partial class MainWindow : Window
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         PreviewMouseMove += MainWindow_PreviewMouseMove;
         PreviewMouseLeftButtonUp += MainWindow_PreviewMouseLeftButtonUp;
+        PreviewMouseRightButtonDown += MainWindow_PreviewMouseRightButtonDown;
+        PreviewMouseRightButtonUp += MainWindow_PreviewMouseRightButtonUp;
         PreviewMouseMove += MainWindow_LinkPreviewMouseMove;
     }
 
@@ -564,6 +567,7 @@ public partial class MainWindow : Window
             Cursor = Cursors.Hand
         };
         border.MouseRightButtonDown += NodeHero_MouseRightButtonDown;
+        border.MouseRightButtonUp += NodeHero_MouseRightButtonUp;
         return border;
     }
 
@@ -1210,7 +1214,7 @@ public partial class MainWindow : Window
 
     private void Node_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is Border border && border.Tag is string tag && tag.Contains('|'))
+        if (IsNodeHeroSource(e.OriginalSource as DependencyObject))
         {
             return;
         }
@@ -1228,8 +1232,10 @@ public partial class MainWindow : Window
 
     private void Node_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is Border border && border.Tag is string tag && tag.Contains('|'))
+        if (_ignoreNextNodeContextMenu || IsNodeHeroSource(e.OriginalSource as DependencyObject))
         {
+            _ignoreNextNodeContextMenu = false;
+            e.Handled = true;
             return;
         }
 
@@ -1371,8 +1377,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private void MainWindow_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!IsNodeHeroSource(e.OriginalSource as DependencyObject))
+        {
+            _ignoreNextNodeContextMenu = false;
+        }
+    }
+
+    private void MainWindow_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_ignoreNextNodeContextMenu)
+        {
+            return;
+        }
+
+        _ignoreNextNodeContextMenu = false;
+        e.Handled = true;
+    }
+
+    private static bool IsNodeHeroSource(DependencyObject? source)
+    {
+        while (source is not null)
+        {
+            if (source is FrameworkElement element && element.Tag is string tag && tag.Contains('|'))
+            {
+                return true;
+            }
+
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        return false;
+    }
+
+    private void NodeHero_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        _ignoreNextNodeContextMenu = true;
+        e.Handled = true;
+    }
+
     private void NodeHero_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
+        _ignoreNextNodeContextMenu = true;
         if (sender is FrameworkElement element && element.Tag is string tag)
         {
             var parts = tag.Split('|');
