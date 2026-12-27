@@ -34,8 +34,8 @@ Friends can download the Windows app from the latest GitHub release:
 
 https://github.com/darou12/deadlock-flowchart/releases/latest
 
-Download `DeadlockFlowchart.zip`, unzip it, then double-click `DeadlockFlowchart.exe`. No GitHub account or extra install is required.
+Download `DeadlockFlowchart.zip` and unzip it. A folder named `Deadlock Flowchart` appears with the app inside. Open that folder and double-click `DeadlockFlowchart.exe`. No GitHub account or extra install is required.
 
 ## Share with friends
 
-Give them `DeadlockFlowchart.zip`. They unzip it and double-click `DeadlockFlowchart.exe`. No GitHub account or extra install is required.
+Give them `DeadlockFlowchart.zip`. They unzip it, open the `Deadlock Flowchart` folder, and double-click `DeadlockFlowchart.exe`. No GitHub account or extra install is required.
