@@ -21,6 +21,14 @@ public partial class MainWindow : Window
     private double _canvasHeight = 3600;
     private const string HeroDragFormat = "DeadlockHeroId";
     private const string ShapeDragFormat = "DeadlockShape";
+    private const string DefaultShapeFill = "#B5601C";
+    private const string DefaultFolderFill = "#5C401C";
+    private static readonly string[] PaletteColors =
+    [
+        "#B5601C", "#C0392B", "#E67E22", "#F1C40F", "#27AE60",
+        "#16A085", "#2980B9", "#8E44AD", "#E91E63", "#795548",
+        "#7F8C8D", "#ECF0F1", "#2C3E50"
+    ];
 
     private readonly HeroCatalog _catalog = new();
     private readonly Dictionary<string, FrameworkElement> _nodeViews = new();
@@ -60,6 +68,18 @@ public partial class MainWindow : Window
     private Border? _heroGhost;
     private bool _heroDragMoved;
     private bool _ignoreNextNodeContextMenu;
+    private readonly Stack<string> _undoStack = new();
+    private bool _undoRestoring;
+    private int _undoSuspend;
+    private bool _redrawing;
+    private string? _pendingTextUndo;
+    private string? _moveUndoSnapshot;
+    private Dictionary<string, string?>? _moveStartParents;
+    private FlowchartDocument? _clipboard;
+    private string? _draggingColor;
+    private bool _colorDragMoved;
+    private Border? _colorGhost;
+    private string _customColor = "#4FC3F7";
 
     public MainWindow()
     {
@@ -67,6 +87,7 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         PreviewMouseMove += MainWindow_PreviewMouseMove;
+        PreviewMouseDown += MainWindow_PreviewMouseDown;
         PreviewMouseLeftButtonUp += MainWindow_PreviewMouseLeftButtonUp;
         PreviewMouseRightButtonDown += MainWindow_PreviewMouseRightButtonDown;
         PreviewMouseRightButtonUp += MainWindow_PreviewMouseRightButtonUp;
@@ -77,6 +98,7 @@ public partial class MainWindow : Window
     {
         _catalog.Load();
         BuildHeroPalette();
+        BuildColorPalette();
         LoadDocument(SampleChart.Create());
         Dispatcher.BeginInvoke(FitToContent, System.Windows.Threading.DispatcherPriority.Loaded);
         SetStatus("Example chart loaded. Click bubble text to edit it, drag heroes in, or click Shapes to add more.");
@@ -161,6 +183,26 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewMouseMove(object sender, MouseEventArgs e)
     {
+        if (_draggingColor is not null && e.LeftButton == MouseButtonState.Pressed)
+        {
+            var colorPos = e.GetPosition(this);
+            if (!_colorDragMoved && (Math.Abs(colorPos.X - _shapeDragStart.X) > 4 || Math.Abs(colorPos.Y - _shapeDragStart.Y) > 4))
+            {
+                _colorDragMoved = true;
+                ShowColorGhost(_draggingColor);
+            }
+
+            if (_colorGhost is not null)
+            {
+                var canvasPos = e.GetPosition(Board);
+                _colorGhost.Visibility = Visibility.Visible;
+                Canvas.SetLeft(_colorGhost, canvasPos.X + 8);
+                Canvas.SetTop(_colorGhost, canvasPos.Y + 8);
+            }
+
+            return;
+        }
+
         if (_draggingHeroId is null || e.LeftButton != MouseButtonState.Pressed)
         {
             return;
@@ -229,11 +271,72 @@ public partial class MainWindow : Window
         }
     }
 
+    private void MainWindow_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!HeroSearch.IsKeyboardFocusWithin)
+        {
+            return;
+        }
+
+        if (e.OriginalSource is DependencyObject source && IsDescendantOf(source, HeroSearch))
+        {
+            return;
+        }
+
+        Board.Focus();
+        Keyboard.Focus(Board);
+    }
+
+    private static bool IsDescendantOf(DependencyObject? source, DependencyObject ancestor)
+    {
+        while (source is not null)
+        {
+            if (ReferenceEquals(source, ancestor))
+            {
+                return true;
+            }
+
+            source = VisualTreeHelper.GetParent(source);
+        }
+
+        return false;
+    }
+
     private void MainWindow_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_linkFromId is not null)
         {
             FinishLinkDrag(e.GetPosition(Board));
+            return;
+        }
+
+        if (_draggingColor is not null)
+        {
+            var color = _draggingColor;
+            var colorMoved = _colorDragMoved;
+            FinishColorDrag();
+
+            if (colorMoved)
+            {
+                var node = HitTestNode(e.GetPosition(Board));
+                if (node is not null)
+                {
+                    ApplyColorToNodes([node], color);
+                }
+                else
+                {
+                    SetStatus("Drop a color onto a bubble.");
+                }
+            }
+            else if (_selectedNodeIds.Count > 0)
+            {
+                ApplyColorToNodes(_document.Nodes.Where(n => _selectedNodeIds.Contains(n.Id)), color);
+            }
+            else
+            {
+                SetStatus("Select a bubble, then click a color, or drag the color onto a bubble.");
+            }
+
             return;
         }
 
@@ -308,6 +411,8 @@ public partial class MainWindow : Window
     private void LoadDocument(FlowchartDocument document)
     {
         _document = document;
+        _pendingTextUndo = null;
+        _moveUndoSnapshot = null;
         if (_document.OpenFolderId is not null && FindNode(_document.OpenFolderId)?.IsFolder != true)
         {
             _document.OpenFolderId = null;
@@ -327,6 +432,7 @@ public partial class MainWindow : Window
 
     private void Redraw()
     {
+        _redrawing = true;
         NodeLayer.Children.Clear();
         EdgeLayer.Children.Clear();
         _nodeViews.Clear();
@@ -348,6 +454,7 @@ public partial class MainWindow : Window
         UpdateFolderBar();
         EmptyHint.Visibility = VisibleNodes().Any() ? Visibility.Collapsed : Visibility.Visible;
         Title = string.IsNullOrWhiteSpace(_document.Title) ? "Deadlock Flowchart" : $"{_document.Title} — Deadlock Flowchart";
+        _redrawing = false;
     }
 
     private IEnumerable<FlowNode> VisibleNodes() =>
@@ -404,12 +511,12 @@ public partial class MainWindow : Window
         {
             Text = node.Text,
             Background = Brushes.Transparent,
-            Foreground = Brushes.White,
+            Foreground = ContrastBrush(NodeFillColor(node)),
             BorderThickness = new Thickness(0),
             FontWeight = FontWeights.SemiBold,
             FontSize = 13,
             TextAlignment = TextAlignment.Center,
-            CaretBrush = Brushes.White,
+            CaretBrush = ContrastBrush(NodeFillColor(node)),
             Tag = node.Id,
             Padding = new Thickness(2, 0, 2, 0)
         };
@@ -419,6 +526,15 @@ public partial class MainWindow : Window
             if (!_selectedNodeIds.Contains(node.Id))
             {
                 SelectOnly(node.Id);
+            }
+
+            _pendingTextUndo ??= SerializeDocument();
+        };
+        title.LostKeyboardFocus += (_, _) =>
+        {
+            if (!_redrawing)
+            {
+                CommitTextUndo();
             }
         };
         title.PreviewMouseLeftButtonDown += (_, e) =>
@@ -445,7 +561,7 @@ public partial class MainWindow : Window
             content.Children.Add(new TextBlock
             {
                 Text = count == 1 ? "1 item  ·  double-click to open" : $"{count} items  ·  double-click to open",
-                Foreground = new SolidColorBrush(Color.FromRgb(240, 210, 170)),
+                Foreground = ContrastBrush(NodeFillColor(node)),
                 FontSize = 11,
                 TextAlignment = TextAlignment.Center,
                 Margin = new Thickness(0, 4, 0, 0)
@@ -488,12 +604,11 @@ public partial class MainWindow : Window
 
     private UIElement CreateShapeVisual(FlowNode node, bool selected)
     {
-        var fill = node.IsFolder
-            ? new SolidColorBrush(Color.FromRgb(92, 64, 28))
-            : new SolidColorBrush(Color.FromRgb(181, 96, 28));
+        var fillColor = NodeFillColor(node);
+        var fill = new SolidColorBrush(fillColor);
         var stroke = selected
             ? new SolidColorBrush(Color.FromRgb(120, 196, 255))
-            : new SolidColorBrush(Color.FromRgb(92, 46, 12));
+            : new SolidColorBrush(Darken(fillColor));
         var thickness = selected ? 3 : 2;
 
         if (node.IsFolder)
@@ -767,14 +882,14 @@ public partial class MainWindow : Window
                 {
                     border.BorderBrush = selected
                         ? new SolidColorBrush(Color.FromRgb(120, 196, 255))
-                        : new SolidColorBrush(Color.FromRgb(92, 46, 12));
+                        : new SolidColorBrush(Darken(NodeFillColor(node)));
                     border.BorderThickness = new Thickness(selected ? 3 : 2);
                 }
                 else if (grid.Children[0] is Polygon polygon)
                 {
                     polygon.Stroke = selected
                         ? new SolidColorBrush(Color.FromRgb(120, 196, 255))
-                        : new SolidColorBrush(Color.FromRgb(92, 46, 12));
+                        : new SolidColorBrush(Darken(NodeFillColor(node)));
                     polygon.StrokeThickness = selected ? 3 : 2;
                 }
             }
@@ -802,6 +917,7 @@ public partial class MainWindow : Window
 
     private void AddNode(NodeShape shape, Point canvasPoint)
     {
+        PushUndo();
         var node = new FlowNode
         {
             Shape = shape,
@@ -822,6 +938,7 @@ public partial class MainWindow : Window
     {
         if (!node.HeroIds.Contains(heroId))
         {
+            PushUndo();
             node.HeroIds.Add(heroId);
             FitNode(node);
             Redraw();
@@ -842,7 +959,13 @@ public partial class MainWindow : Window
     private void AddHeroToSelected(string heroId)
     {
         var added = 0;
-        foreach (var node in _document.Nodes.Where(n => _selectedNodeIds.Contains(n.Id)))
+        var targets = _document.Nodes.Where(n => _selectedNodeIds.Contains(n.Id) && !n.HeroIds.Contains(heroId)).ToList();
+        if (targets.Count > 0)
+        {
+            PushUndo();
+        }
+
+        foreach (var node in targets)
         {
             if (!node.HeroIds.Contains(heroId))
             {
@@ -873,6 +996,16 @@ public partial class MainWindow : Window
         SetStatus(ShapesPanel.Visibility == Visibility.Visible
             ? "Click a shape to add it, or drag the shape onto the board."
             : "Shapes hidden.");
+    }
+
+    private void ColorsButton_Click(object sender, RoutedEventArgs e)
+    {
+        ColorsPanel.Visibility = ColorsPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        SetStatus(ColorsPanel.Visibility == Visibility.Visible
+            ? "Click a color to paint selected bubbles, or drag a circle onto a bubble."
+            : "Colors hidden.");
     }
 
     private void ShapePick_Click(object sender, RoutedEventArgs e)
@@ -1145,6 +1278,8 @@ public partial class MainWindow : Window
         }
 
         _draggingNode = true;
+        _moveUndoSnapshot = SerializeDocument();
+        _moveStartParents = _selectedNodeIds.ToDictionary(id => id, id => FindNode(id)?.ParentFolderId);
         view.CaptureMouse();
         e.Handled = true;
     }
@@ -1205,11 +1340,14 @@ public partial class MainWindow : Window
         if (_draggingNode)
         {
             TryDropSelectionIntoFolder(e.GetPosition(Board));
+            CommitMoveUndo();
         }
 
         _draggingNode = false;
         _dragNode = null;
         _dragStartPositions.Clear();
+        _moveUndoSnapshot = null;
+        _moveStartParents = null;
     }
 
     private void Node_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -1321,6 +1459,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        PushUndo();
         _document.Edges.Add(new FlowEdge { FromId = fromId, ToId = toId });
         SetStatus("Connected bubbles.");
     }
@@ -1428,6 +1567,7 @@ public partial class MainWindow : Window
                 var node = FindNode(parts[0]);
                 if (node is not null)
                 {
+                    PushUndo();
                     node.HeroIds.Remove(parts[1]);
                     FitNode(node);
                     Redraw();
@@ -1486,6 +1626,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        PushUndo();
         foreach (var node in selected)
         {
             node.Text = next;
@@ -1554,6 +1695,7 @@ public partial class MainWindow : Window
     {
         if (_selectedEdgeId is not null)
         {
+            PushUndo();
             _document.Edges.RemoveAll(edge => edge.Id == _selectedEdgeId);
             _selectedEdgeId = null;
             Redraw();
@@ -1563,6 +1705,7 @@ public partial class MainWindow : Window
 
         if (_selectedNodeIds.Count > 0)
         {
+            PushUndo();
             var ids = _selectedNodeIds.ToHashSet();
             foreach (var folderId in ids.ToList())
             {
@@ -1592,12 +1735,14 @@ public partial class MainWindow : Window
 
     private void New_Click(object sender, RoutedEventArgs e)
     {
+        PushUndo();
         LoadDocument(new FlowchartDocument { Title = "Untitled flowchart" });
         SetStatus("Blank canvas. Click Shapes to add your first bubble.");
     }
 
     private void Example_Click(object sender, RoutedEventArgs e)
     {
+        PushUndo();
         LoadDocument(SampleChart.Create());
         Dispatcher.BeginInvoke(FitToContent, System.Windows.Threading.DispatcherPriority.Loaded);
         SetStatus("Example chart loaded.");
@@ -1629,6 +1774,7 @@ public partial class MainWindow : Window
             var document = JsonSerializer.Deserialize<FlowchartDocument>(json, _jsonOptions);
             if (document is not null)
             {
+                PushUndo();
                 LoadDocument(document);
                 SetStatus($"Loaded {IOPath.GetFileName(dialog.FileName)}.");
             }
@@ -1720,6 +1866,21 @@ public partial class MainWindow : Window
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
         {
             Save_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Z && Keyboard.FocusedElement is not TextBox)
+        {
+            Undo();
+            e.Handled = true;
+        }
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.C && Keyboard.FocusedElement is not TextBox)
+        {
+            CopySelection();
+            e.Handled = true;
+        }
+        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.V && Keyboard.FocusedElement is not TextBox)
+        {
+            PasteClipboard();
             e.Handled = true;
         }
     }
@@ -1937,6 +2098,7 @@ public partial class MainWindow : Window
             X = Math.Max(10, canvasPoint.X - 80),
             Y = Math.Max(10, canvasPoint.Y - 36)
         };
+        PushUndo();
         FitNode(folder);
         _document.Nodes.Add(folder);
         GrowCanvasForNode(folder);
@@ -1978,10 +2140,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        MoveNodesIntoFolder(_selectedNodeIds.ToList(), target.Id);
+        MoveNodesIntoFolder(_selectedNodeIds.ToList(), target.Id, recordUndo: false);
     }
 
-    private void MoveNodesIntoFolder(IEnumerable<string> nodeIds, string folderId)
+    private void MoveNodesIntoFolder(IEnumerable<string> nodeIds, string folderId, bool recordUndo = true)
     {
         var folder = FindNode(folderId);
         if (folder?.IsFolder != true)
@@ -1990,14 +2152,18 @@ public partial class MainWindow : Window
         }
 
         var moved = 0;
-        foreach (var id in nodeIds.Distinct())
+        var moving = nodeIds.Distinct()
+            .Select(FindNode)
+            .Where(node => node is not null && node.Id != folderId && !IsAncestorFolder(folderId, node.Id) && node.ParentFolderId != folderId)
+            .Cast<FlowNode>()
+            .ToList();
+        if (recordUndo && moving.Count > 0)
         {
-            var node = FindNode(id);
-            if (node is null || node.Id == folderId || IsAncestorFolder(folderId, node.Id))
-            {
-                continue;
-            }
+            PushUndo();
+        }
 
+        foreach (var node in moving)
+        {
             node.ParentFolderId = folderId;
             moved++;
         }
@@ -2030,14 +2196,14 @@ public partial class MainWindow : Window
     {
         var parentId = FindNode(_document.OpenFolderId)?.ParentFolderId;
         var moved = 0;
-        foreach (var id in _selectedNodeIds.ToList())
+        var moving = _selectedNodeIds.Select(FindNode).Where(node => node is not null && node.ParentFolderId != parentId).Cast<FlowNode>().ToList();
+        if (moving.Count > 0)
         {
-            var node = FindNode(id);
-            if (node is null)
-            {
-                continue;
-            }
+            PushUndo();
+        }
 
+        foreach (var node in moving)
+        {
             node.ParentFolderId = parentId;
             moved++;
         }
@@ -2160,11 +2326,20 @@ public partial class MainWindow : Window
 
         AddChoice("Folder", () =>
         {
-            AddFolder(dropPoint);
-            if (_selectedNodeIds.Count == 1)
+            PushUndo();
+            _undoSuspend++;
+            try
             {
-                AddEdge(fromId, _selectedNodeIds.First());
-                Redraw();
+                AddFolder(dropPoint);
+                if (_selectedNodeIds.Count == 1)
+                {
+                    AddEdge(fromId, _selectedNodeIds.First());
+                    Redraw();
+                }
+            }
+            finally
+            {
+                _undoSuspend--;
             }
         });
 
@@ -2187,12 +2362,21 @@ public partial class MainWindow : Window
 
     private void AddConnectedShape(string fromId, NodeShape shape, Point dropPoint)
     {
-        AddNode(shape, dropPoint);
-        if (_selectedNodeIds.Count == 1)
+        PushUndo();
+        _undoSuspend++;
+        try
         {
-            AddEdge(fromId, _selectedNodeIds.First());
-            Redraw();
-            SetStatus($"Added a connected {ShapeLabel(shape).ToLowerInvariant()}.");
+            AddNode(shape, dropPoint);
+            if (_selectedNodeIds.Count == 1)
+            {
+                AddEdge(fromId, _selectedNodeIds.First());
+                Redraw();
+                SetStatus($"Added a connected {ShapeLabel(shape).ToLowerInvariant()}.");
+            }
+        }
+        finally
+        {
+            _undoSuspend--;
         }
     }
 
@@ -2230,5 +2414,546 @@ public partial class MainWindow : Window
     {
         menu.PlacementTarget = this;
         menu.IsOpen = true;
+    }
+
+    private void BuildColorPalette()
+    {
+        ColorPalette.Children.Clear();
+        foreach (var hex in PaletteColors)
+        {
+            ColorPalette.Children.Add(CreateColorCircle(hex, checkered: false));
+        }
+
+        if (!PaletteColors.Contains(_customColor, StringComparer.OrdinalIgnoreCase))
+        {
+            ColorPalette.Children.Add(CreateColorCircle(_customColor, checkered: false));
+        }
+
+        ColorPalette.Children.Add(CreateColorCircle(_customColor, checkered: true));
+    }
+
+    private Border CreateColorCircle(string hex, bool checkered)
+    {
+        var circle = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(11),
+            Margin = new Thickness(4),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(230, 230, 230)),
+            BorderThickness = new Thickness(1),
+            Background = checkered ? CreateCheckerBrush() : new SolidColorBrush(ParseHex(hex, Colors.Orange)),
+            Cursor = Cursors.Hand,
+            ToolTip = checkered ? "More colors" : hex,
+            Tag = checkered ? "custom" : hex
+        };
+
+        circle.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (checkered)
+            {
+                var picked = PickCustomColor();
+                if (picked is not null)
+                {
+                    _customColor = picked;
+                    BuildColorPalette();
+                    if (_selectedNodeIds.Count > 0)
+                    {
+                        ApplyColorToNodes(_document.Nodes.Where(n => _selectedNodeIds.Contains(n.Id)), picked);
+                    }
+                    else
+                    {
+                        SetStatus("Custom color ready. Drag a color circle onto a bubble, or select a bubble first.");
+                    }
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            _draggingColor = hex;
+            _colorDragMoved = false;
+            _shapeDragStart = e.GetPosition(this);
+            circle.CaptureMouse();
+            e.Handled = true;
+        };
+
+        return circle;
+    }
+
+    private static Brush CreateCheckerBrush()
+    {
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(Brushes.White, null, new RectangleGeometry(new Rect(0, 0, 6, 6))));
+        group.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(90, 90, 90)), null, new RectangleGeometry(new Rect(6, 0, 6, 6))));
+        group.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(90, 90, 90)), null, new RectangleGeometry(new Rect(0, 6, 6, 6))));
+        group.Children.Add(new GeometryDrawing(Brushes.White, null, new RectangleGeometry(new Rect(6, 6, 6, 6))));
+        return new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            Viewport = new Rect(0, 0, 12, 12),
+            ViewportUnits = BrushMappingMode.Absolute,
+            Stretch = Stretch.None
+        };
+    }
+
+    private void ShowColorGhost(string hex)
+    {
+        HideColorGhost();
+        _colorGhost = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(11),
+            Background = new SolidColorBrush(ParseHex(hex, Colors.Orange)),
+            BorderBrush = Brushes.White,
+            BorderThickness = new Thickness(1),
+            IsHitTestVisible = false,
+            Opacity = 0.95
+        };
+        NodeLayer.Children.Add(_colorGhost);
+    }
+
+    private void HideColorGhost()
+    {
+        if (_colorGhost is not null)
+        {
+            NodeLayer.Children.Remove(_colorGhost);
+            _colorGhost = null;
+        }
+    }
+
+    private void FinishColorDrag()
+    {
+        Mouse.Capture(null);
+        HideColorGhost();
+        _draggingColor = null;
+        _colorDragMoved = false;
+    }
+
+    private void ApplyColorToNodes(IEnumerable<FlowNode> nodes, string hex)
+    {
+        var targets = nodes.Where(n => !string.Equals(n.FillColor ?? DefaultFillHex(n), hex, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (targets.Count == 0)
+        {
+            SetStatus("Those bubbles already use that color.");
+            return;
+        }
+
+        PushUndo();
+        foreach (var node in targets)
+        {
+            node.FillColor = hex;
+        }
+
+        Redraw();
+        SetStatus(targets.Count == 1
+            ? $"Changed \"{targets[0].Text}\" color."
+            : $"Changed color on {targets.Count} bubbles.");
+    }
+
+    private string? PickCustomColor()
+    {
+        var dialog = new Window
+        {
+            Title = "More colors",
+            Width = 360,
+            Height = 430,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            Background = new SolidColorBrush(Color.FromRgb(27, 27, 27)),
+            Foreground = Brushes.White,
+            ResizeMode = ResizeMode.NoResize
+        };
+
+        var selected = ParseHex(_customColor, Color.FromRgb(79, 195, 247));
+        var preview = new Border
+        {
+            Height = 36,
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(16, 16, 16, 8),
+            Background = new SolidColorBrush(selected),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(80, 80, 80)),
+            BorderThickness = new Thickness(1)
+        };
+        var hexBox = new TextBox
+        {
+            Text = ToHex(selected),
+            Margin = new Thickness(16, 0, 16, 8),
+            Padding = new Thickness(8, 6, 8, 6),
+            Background = new SolidColorBrush(Color.FromRgb(36, 36, 36)),
+            Foreground = Brushes.White,
+            CaretBrush = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(70, 70, 70))
+        };
+
+        Slider MakeSlider(byte value) => new()
+        {
+            Minimum = 0,
+            Maximum = 255,
+            Value = value,
+            Margin = new Thickness(16, 0, 16, 6)
+        };
+
+        var red = MakeSlider(selected.R);
+        var green = MakeSlider(selected.G);
+        var blue = MakeSlider(selected.B);
+        var updating = false;
+
+        void SyncFromSliders()
+        {
+            if (updating)
+            {
+                return;
+            }
+
+            updating = true;
+            selected = Color.FromRgb((byte)red.Value, (byte)green.Value, (byte)blue.Value);
+            preview.Background = new SolidColorBrush(selected);
+            hexBox.Text = ToHex(selected);
+            updating = false;
+        }
+
+        red.ValueChanged += (_, _) => SyncFromSliders();
+        green.ValueChanged += (_, _) => SyncFromSliders();
+        blue.ValueChanged += (_, _) => SyncFromSliders();
+        hexBox.TextChanged += (_, _) =>
+        {
+            if (updating)
+            {
+                return;
+            }
+
+            try
+            {
+                selected = ParseHex(hexBox.Text, selected);
+                updating = true;
+                red.Value = selected.R;
+                green.Value = selected.G;
+                blue.Value = selected.B;
+                preview.Background = new SolidColorBrush(selected);
+                updating = false;
+            }
+            catch
+            {
+                // Keep the last valid color while the hex value is incomplete.
+            }
+        };
+
+        var extras = new WrapPanel { Margin = new Thickness(12, 4, 12, 8) };
+        foreach (var hex in new[]
+                 {
+                     "#FF7043", "#FFCA28", "#9CCC65", "#26C6DA", "#42A5F5", "#7E57C2",
+                     "#EC407A", "#8D6E63", "#B0BEC5", "#FFFFFF", "#000000", "#FF8A65",
+                     "#AED581", "#4DD0E1", "#64B5F6", "#BA68C8", "#F06292", "#A1887F"
+                 })
+        {
+            var swatch = hex;
+            var chip = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Margin = new Thickness(4),
+                Background = new SolidColorBrush(ParseHex(swatch, Colors.White)),
+                BorderBrush = Brushes.White,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand
+            };
+            chip.MouseLeftButtonDown += (_, _) =>
+            {
+                selected = ParseHex(swatch, selected);
+                updating = true;
+                red.Value = selected.R;
+                green.Value = selected.G;
+                blue.Value = selected.B;
+                preview.Background = new SolidColorBrush(selected);
+                hexBox.Text = ToHex(selected);
+                updating = false;
+            };
+            extras.Children.Add(chip);
+        }
+
+        string? result = null;
+        var ok = new Button { Content = "Use color", Width = 90, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancel = new Button { Content = "Cancel", Width = 80, IsCancel = true };
+        ok.Click += (_, _) =>
+        {
+            result = ToHex(selected);
+            dialog.DialogResult = true;
+        };
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(16, 8, 16, 16)
+        };
+        buttons.Children.Add(ok);
+        buttons.Children.Add(cancel);
+
+        var layout = new DockPanel();
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        DockPanel.SetDock(preview, Dock.Top);
+        layout.Children.Add(buttons);
+        layout.Children.Add(preview);
+        var body = new StackPanel();
+        body.Children.Add(new TextBlock { Text = "More colors", Margin = new Thickness(16, 0, 16, 8), Foreground = new SolidColorBrush(Color.FromRgb(240, 161, 90)), FontWeight = FontWeights.SemiBold });
+        body.Children.Add(extras);
+        body.Children.Add(new TextBlock { Text = "Red", Margin = new Thickness(16, 4, 16, 0), Foreground = Brushes.White });
+        body.Children.Add(red);
+        body.Children.Add(new TextBlock { Text = "Green", Margin = new Thickness(16, 4, 16, 0), Foreground = Brushes.White });
+        body.Children.Add(green);
+        body.Children.Add(new TextBlock { Text = "Blue", Margin = new Thickness(16, 4, 16, 0), Foreground = Brushes.White });
+        body.Children.Add(blue);
+        body.Children.Add(hexBox);
+        layout.Children.Add(body);
+        dialog.Content = layout;
+        return dialog.ShowDialog() == true ? result : null;
+    }
+
+    private string SerializeDocument() => JsonSerializer.Serialize(_document, _jsonOptions);
+
+    private void PushUndo()
+    {
+        if (_undoRestoring || _undoSuspend > 0)
+        {
+            return;
+        }
+
+        PushUndoState(SerializeDocument());
+    }
+
+    private void PushUndoState(string snapshot)
+    {
+        if (_undoRestoring)
+        {
+            return;
+        }
+
+        _undoStack.Push(snapshot);
+        while (_undoStack.Count > 60)
+        {
+            var items = _undoStack.Reverse().Take(60).Reverse().ToList();
+            _undoStack.Clear();
+            foreach (var item in items)
+            {
+                _undoStack.Push(item);
+            }
+        }
+    }
+
+    private void CommitTextUndo()
+    {
+        if (_pendingTextUndo is null)
+        {
+            return;
+        }
+
+        if (!string.Equals(SerializeDocument(), _pendingTextUndo, StringComparison.Ordinal))
+        {
+            PushUndoState(_pendingTextUndo);
+        }
+
+        _pendingTextUndo = null;
+    }
+
+    private void CommitMoveUndo()
+    {
+        if (_moveUndoSnapshot is null)
+        {
+            return;
+        }
+
+        var moved = _selectedNodeIds.Any(id =>
+        {
+            var node = FindNode(id);
+            if (node is null || !_dragStartPositions.TryGetValue(id, out var start))
+            {
+                return _moveStartParents is not null && _moveStartParents.TryGetValue(id, out var parent) && node?.ParentFolderId != parent;
+            }
+
+            var parentChanged = _moveStartParents is not null &&
+                                _moveStartParents.TryGetValue(id, out var startParent) &&
+                                node.ParentFolderId != startParent;
+            return parentChanged || Math.Abs(node.X - start.X) > 0.5 || Math.Abs(node.Y - start.Y) > 0.5;
+        });
+
+        if (!moved && !string.Equals(SerializeDocument(), _moveUndoSnapshot, StringComparison.Ordinal))
+        {
+            moved = true;
+        }
+
+        if (moved)
+        {
+            PushUndoState(_moveUndoSnapshot);
+        }
+    }
+
+    private void Undo()
+    {
+        CommitTextUndo();
+        if (_undoStack.Count == 0)
+        {
+            SetStatus("Nothing to undo.");
+            return;
+        }
+
+        var snapshot = _undoStack.Pop();
+        var document = JsonSerializer.Deserialize<FlowchartDocument>(snapshot, _jsonOptions);
+        if (document is null)
+        {
+            return;
+        }
+
+        _undoRestoring = true;
+        LoadDocument(document);
+        _undoRestoring = false;
+        SetStatus("Undid the last change.");
+    }
+
+    private void CopySelection()
+    {
+        if (_selectedNodeIds.Count == 0)
+        {
+            SetStatus("Select bubbles to copy.");
+            return;
+        }
+
+        var ids = ExpandSelectionWithFolderChildren(_selectedNodeIds);
+        var nodes = _document.Nodes.Where(n => ids.Contains(n.Id)).Select(CloneNode).ToList();
+        var edges = _document.Edges.Where(e => ids.Contains(e.FromId) && ids.Contains(e.ToId)).Select(CloneEdge).ToList();
+        _clipboard = new FlowchartDocument
+        {
+            Title = "Clipboard",
+            Nodes = nodes,
+            Edges = edges
+        };
+        SetStatus(ids.Count == 1 ? "Copied 1 item." : $"Copied {ids.Count} items.");
+    }
+
+    private void PasteClipboard()
+    {
+        if (_clipboard is null || _clipboard.Nodes.Count == 0)
+        {
+            SetStatus("Nothing to paste.");
+            return;
+        }
+
+        PushUndo();
+        var idMap = _clipboard.Nodes.ToDictionary(n => n.Id, _ => Guid.NewGuid().ToString("N"));
+        var pastedIds = new List<string>();
+        foreach (var source in _clipboard.Nodes)
+        {
+            var clone = CloneNode(source);
+            clone.Id = idMap[source.Id];
+            clone.X += 36;
+            clone.Y += 36;
+            clone.ParentFolderId = source.ParentFolderId is not null && idMap.ContainsKey(source.ParentFolderId)
+                ? idMap[source.ParentFolderId]
+                : _document.OpenFolderId;
+            FitNode(clone);
+            _document.Nodes.Add(clone);
+            GrowCanvasForNode(clone);
+            pastedIds.Add(clone.Id);
+        }
+
+        foreach (var edge in _clipboard.Edges)
+        {
+            if (idMap.TryGetValue(edge.FromId, out var fromId) && idMap.TryGetValue(edge.ToId, out var toId))
+            {
+                _document.Edges.Add(new FlowEdge { FromId = fromId, ToId = toId });
+            }
+        }
+
+        foreach (var source in _clipboard.Nodes)
+        {
+            source.X += 36;
+            source.Y += 36;
+        }
+
+        SetSelection(pastedIds);
+        Redraw();
+        SetStatus(pastedIds.Count == 1 ? "Pasted 1 item." : $"Pasted {pastedIds.Count} items.");
+    }
+
+    private HashSet<string> ExpandSelectionWithFolderChildren(IEnumerable<string> selectedIds)
+    {
+        var ids = selectedIds.ToHashSet();
+        var added = true;
+        while (added)
+        {
+            added = false;
+            foreach (var node in _document.Nodes)
+            {
+                if (node.ParentFolderId is not null && ids.Contains(node.ParentFolderId) && ids.Add(node.Id))
+                {
+                    added = true;
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    private static FlowNode CloneNode(FlowNode node) => new()
+    {
+        Id = node.Id,
+        Text = node.Text,
+        Kind = node.Kind,
+        Shape = node.Shape,
+        X = node.X,
+        Y = node.Y,
+        Width = node.Width,
+        Height = node.Height,
+        HeroIds = [.. node.HeroIds],
+        ParentFolderId = node.ParentFolderId,
+        FillColor = node.FillColor
+    };
+
+    private static FlowEdge CloneEdge(FlowEdge edge) => new()
+    {
+        Id = Guid.NewGuid().ToString("N"),
+        FromId = edge.FromId,
+        ToId = edge.ToId
+    };
+
+    private static Color NodeFillColor(FlowNode node) =>
+        ParseHex(node.FillColor, ParseHex(DefaultFillHex(node), Color.FromRgb(181, 96, 28)));
+
+    private static string DefaultFillHex(FlowNode node) => node.IsFolder ? DefaultFolderFill : DefaultShapeFill;
+
+    private static Color ParseHex(string? hex, Color fallback)
+    {
+        if (string.IsNullOrWhiteSpace(hex))
+        {
+            return fallback;
+        }
+
+        try
+        {
+            var value = hex.Trim();
+            if (!value.StartsWith('#'))
+            {
+                value = "#" + value;
+            }
+
+            return (Color)ColorConverter.ConvertFromString(value)!;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    private static string ToHex(Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+
+    private static Color Darken(Color color) =>
+        Color.FromRgb((byte)(color.R * 0.45), (byte)(color.G * 0.45), (byte)(color.B * 0.45));
+
+    private static Brush ContrastBrush(Color color)
+    {
+        var luminance = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255;
+        return luminance > 0.62 ? Brushes.Black : Brushes.White;
     }
 }

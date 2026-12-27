@@ -29,6 +29,7 @@ public sealed class FlowNode
     public double Height { get; set; } = 78;
     public List<string> HeroIds { get; set; } = [];
     public string? ParentFolderId { get; set; }
+    public string? FillColor { get; set; }
 
     [JsonIgnore]
     public bool IsFolder => Kind == NodeKind.Folder;
