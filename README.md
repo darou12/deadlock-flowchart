@@ -14,7 +14,7 @@ A published copy is also placed at `publish\DeadlockFlowchart.exe`.
 
 ## How to use
 
-1. Click **Shapes** on the right, then click a shape to add it to the canvas.
+1. Click **Shapes** on the right, then click a shape or folder to add it to the canvas. You can also drag a shape or folder onto the board.
 2. Click **Colors** under Shapes. Click a tiny color circle to paint the selected bubbles, or drag a circle onto a bubble. The last checkered circle opens more color options.
 3. Click the text in a bubble to rename it.
 4. Drag any hero from the right-hand list into a bubble, or select a bubble and click a hero.

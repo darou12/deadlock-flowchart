@@ -56,12 +56,12 @@
                                        Foreground="#A8A8A8"
                                        FontSize="11"
                                        Margin="0,0,0,10"/>
-                            <Button Content="Bubble" Tag="Bubble" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseMove="Shape_PreviewMouseMove"/>
-                            <Button Content="Rounded box" Tag="RoundedRect" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseMove="Shape_PreviewMouseMove"/>
-                            <Button Content="Rectangle" Tag="Rectangle" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseMove="Shape_PreviewMouseMove"/>
-                            <Button Content="Circle" Tag="Circle" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseMove="Shape_PreviewMouseMove"/>
-                            <Button Content="Diamond" Tag="Diamond" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseMove="Shape_PreviewMouseMove"/>
-                            <Button Content="Folder" Style="{StaticResource ShapeButton}" Click="AddFolder_Click"/>
+                            <Button Content="Bubble" Tag="Bubble" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
+                            <Button Content="Rounded box" Tag="RoundedRect" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
+                            <Button Content="Rectangle" Tag="Rectangle" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
+                            <Button Content="Circle" Tag="Circle" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
+                            <Button Content="Diamond" Tag="Diamond" Style="{StaticResource ShapeButton}" Click="ShapePick_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
+                            <Button Content="Folder" Tag="Folder" Style="{StaticResource ShapeButton}" Click="AddFolder_Click" PreviewMouseLeftButtonDown="Shape_PreviewMouseLeftButtonDown" PreviewMouseMove="Shape_PreviewMouseMove"/>
                         </StackPanel>
                     </Border>
 

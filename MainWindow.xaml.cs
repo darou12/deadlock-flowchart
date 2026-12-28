@@ -80,6 +80,9 @@ public partial class MainWindow : Window
     private bool _colorDragMoved;
     private Border? _colorGhost;
     private string _customColor = "#4FC3F7";
+    private bool _suppressShapeClick;
+    private Point _shapeButtonDragStart;
+    private bool _shapeButtonPressed;
 
     public MainWindow()
     {
@@ -1010,6 +1013,11 @@ public partial class MainWindow : Window
 
     private void ShapePick_Click(object sender, RoutedEventArgs e)
     {
+        if (ConsumeShapeDragClick())
+        {
+            return;
+        }
+
         if (sender is Button button && Enum.TryParse<NodeShape>(button.Tag?.ToString(), out var shape))
         {
             AddNode(shape, GetViewportCenter());
@@ -1039,15 +1047,43 @@ public partial class MainWindow : Window
         BoardScroll.ScrollToVerticalOffset(Math.Max(0, bounds.Y * _zoom - 12));
     }
 
+    private void Shape_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _shapeButtonPressed = true;
+        _shapeButtonDragStart = e.GetPosition(this);
+        _suppressShapeClick = false;
+    }
+
     private void Shape_PreviewMouseMove(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || sender is not Button button)
+        if (!_shapeButtonPressed || e.LeftButton != MouseButtonState.Pressed || sender is not Button button)
         {
             return;
         }
 
+        var pos = e.GetPosition(this);
+        if (Math.Abs(pos.X - _shapeButtonDragStart.X) < 5 && Math.Abs(pos.Y - _shapeButtonDragStart.Y) < 5)
+        {
+            return;
+        }
+
+        _shapeButtonPressed = false;
+        _suppressShapeClick = true;
         var data = new DataObject(ShapeDragFormat, button.Tag?.ToString() ?? "Bubble");
         DragDrop.DoDragDrop(button, data, DragDropEffects.Copy);
+        Dispatcher.BeginInvoke(() => _suppressShapeClick = false);
+    }
+
+    private bool ConsumeShapeDragClick()
+    {
+        _shapeButtonPressed = false;
+        if (!_suppressShapeClick)
+        {
+            return false;
+        }
+
+        _suppressShapeClick = false;
+        return true;
     }
 
     private void HeroSearch_TextChanged(object sender, TextChangedEventArgs e)
@@ -1066,12 +1102,22 @@ public partial class MainWindow : Window
     private void Board_Drop(object sender, DragEventArgs e)
     {
         var point = GetCanvasPoint(e);
-        if (e.Data.GetDataPresent(ShapeDragFormat) &&
-            Enum.TryParse<NodeShape>(e.Data.GetData(ShapeDragFormat)?.ToString(), out var shape))
+        if (e.Data.GetDataPresent(ShapeDragFormat))
         {
-            AddNode(shape, point);
-            e.Handled = true;
-            return;
+            var shapeName = e.Data.GetData(ShapeDragFormat)?.ToString();
+            if (string.Equals(shapeName, "Folder", StringComparison.OrdinalIgnoreCase))
+            {
+                AddFolder(point);
+                e.Handled = true;
+                return;
+            }
+
+            if (Enum.TryParse<NodeShape>(shapeName, out var shape))
+            {
+                AddNode(shape, point);
+                e.Handled = true;
+                return;
+            }
         }
 
         if (e.Data.GetDataPresent(HeroDragFormat) && e.Data.GetData(HeroDragFormat) is string heroId)
@@ -1091,12 +1137,20 @@ public partial class MainWindow : Window
 
     private void Node_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(HeroDragFormat) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = e.Data.GetDataPresent(HeroDragFormat) || e.Data.GetDataPresent(ShapeDragFormat)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
         e.Handled = true;
     }
 
     private void Node_Drop(object sender, DragEventArgs e)
     {
+        if (e.Data.GetDataPresent(ShapeDragFormat))
+        {
+            Board_Drop(Board, e);
+            return;
+        }
+
         if (sender is FrameworkElement element &&
             element.Tag is string nodeId &&
             e.Data.GetDataPresent(HeroDragFormat) &&
@@ -2071,6 +2125,11 @@ public partial class MainWindow : Window
 
     private void AddFolder_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is Button { Content: "Folder" } && ConsumeShapeDragClick())
+        {
+            return;
+        }
+
         AddFolder(GetViewportCenter());
     }
 
