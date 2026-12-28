@@ -11,12 +11,14 @@
     <AssemblyName>DeadlockFlowchart</AssemblyName>
     <RootNamespace>DeadlockFlowchart</RootNamespace>
     <Version>1.0.0</Version>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="Assets\**\*">
+    <Content Include="Assets\**\*" Exclude="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Resource Include="Assets\app.ico" />
   </ItemGroup>
 
 </Project>
